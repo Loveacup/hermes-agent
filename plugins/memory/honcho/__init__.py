@@ -43,7 +43,12 @@ _INTERNAL_GATEWAY_TURN_RE = re.compile(
     r"\[CONTEXT SUMMARY\]:?|"
     r"\[PRIOR CONTEXT[^\]]*\]|"
     r"\[Your active task list was preserved across context compression\]|"
-    r"\[IMPORTANT: Background process \d+ matched watch pattern[^\n]*|"
+    r"\[IMPORTANT: Background process [A-Za-z0-9][A-Za-z0-9_.:-]* (?:"
+    r"matched watch pattern[^\n]*|"
+    r"(?:completed normally|marked lost because the process backend disappeared|"
+    r"failed to start|exited|terminated by [^\n]+?) \(exit code [^)\n]+\)\."
+    r")|"
+    r"\[IMPORTANT: \d+ background processes completed(?: for this session)?[.\n]|"
     r"A background fan-out of \d+ subagent\(s\) you dispatched earlier has finished\.|"
     r"A background subagent you dispatched earlier has finished\."
     r")",

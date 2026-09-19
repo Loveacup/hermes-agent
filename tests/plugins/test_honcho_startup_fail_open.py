@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from plugins.memory.honcho import HonchoMemoryProvider
+from tools.process_registry_notifications import format_process_notification
 
 
 class _FakeHonchoConfig(SimpleNamespace):
@@ -447,6 +448,62 @@ def test_honcho_sync_turn_skips_anchored_gateway_notifications():
         assert manager_calls == [], f"wrapper not suppressed: {wrapper[:60]!r}"
 
 
+def test_honcho_sync_turn_skips_process_registry_notifications():
+    """Real process-registry wrappers with alphanumeric IDs stay out of memory."""
+    events = (
+        {"session_id": "proc_ok9", "command": "python worker.py", "output": "done", "exit_code": 0},
+        {"session_id": "proc_lost9", "command": "python worker.py", "output": "", "completion_reason": "lost"},
+        {"session_id": "proc_start9", "command": "python worker.py", "output": "", "completion_reason": "failed_start"},
+        {"session_id": "proc_fail9", "command": "python worker.py", "output": "failed", "exit_code": 2},
+        {
+            "session_id": "proc_killed9",
+            "command": "python worker.py",
+            "output": "stopped",
+            "completion_reason": "killed",
+            "termination_source": "process.kill",
+            "exit_code": -15,
+        },
+        {
+            "type": "watch_match",
+            "session_id": "proc_watch9",
+            "command": "python server.py",
+            "pattern": "ready",
+            "output": "ready",
+        },
+    )
+    generated = tuple(format_process_notification(event) for event in events)
+    assert all(message is not None for message in generated)
+    wrappers = tuple(message for message in generated if message is not None) + (
+        "[IMPORTANT: 2 background processes completed. Treat these results as one batch and "
+        "give one consolidated response; preserve failures and actionable results.]",
+        "[IMPORTANT: 2 background processes completed for this session.\n"
+        "Treat these results as one completion batch and send at most one consolidated "
+        "user-facing response.]",
+    )
+
+    for wrapper in wrappers:
+        provider = HonchoMemoryProvider()
+        manager_calls = []
+
+        class Manager:
+            def get_or_create(self, session_key):
+                manager_calls.append(session_key)
+                return SimpleNamespace()
+
+            def resolve_author_peer_id(self, session_key, author_id, author_name=None):
+                return None
+
+        provider._config = _configured_tools_config(init_on_session_start=True)
+        provider._manager = Manager()
+        provider._session_key = "test-session"
+        provider._session_initialized = True
+
+        provider.sync_turn(wrapper, "assistant reply")
+
+        assert provider._sync_thread is None, f"process wrapper not suppressed: {wrapper[:80]!r}"
+        assert manager_calls == [], f"process wrapper not suppressed: {wrapper[:80]!r}"
+
+
 def test_honcho_sync_turn_skips_prose_gateway_notifications():
     """Prose-form gateway notifications must not become durable messages."""
     prose_wrappers = (
@@ -485,6 +542,8 @@ def test_honcho_sync_turn_does_not_suppress_genuine_user_messages():
         "I want to know about your task list",
         "IMPORTANT: Background process — can you explain what that means?",
         "[IMPORTANT: Background process — what does that mean?]",
+        "Please explain this log: [IMPORTANT: Background process proc_123 completed normally "
+        "(exit code 0).]",
     )
 
     for msg in genuine:
