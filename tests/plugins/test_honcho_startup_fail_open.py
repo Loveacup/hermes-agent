@@ -531,6 +531,94 @@ def test_honcho_sync_turn_skips_prose_gateway_notifications():
         assert manager_calls == [], f"prose wrapper not suppressed: {wrapper[:60]!r}"
 
 
+
+def test_honcho_sync_turn_skips_structured_machine_source_regardless_of_wording():
+    """Trusted host attribution, not notification wording, excludes synthesized turns."""
+    provider = HonchoMemoryProvider()
+    manager_calls = []
+
+    class Manager:
+        def get_or_create(self, session_key):
+            manager_calls.append(session_key)
+            return SimpleNamespace()
+
+    provider._config = _configured_tools_config(init_on_session_start=True)
+    provider._manager = Manager()
+    provider._session_key = "test-session"
+    provider._session_initialized = True
+
+    provider.sync_turn(
+        "arbitrary future notification wording",
+        "assistant reply",
+        turn_author={
+            "id": "machine:kanban",
+            "name": "kanban",
+            "is_bot": False,
+            "is_machine": True,
+        },
+    )
+
+    assert provider._sync_thread is None
+    assert manager_calls == []
+
+
+def test_honcho_memory_mirror_skips_structured_machine_turn():
+    provider = HonchoMemoryProvider()
+    conclusion_calls = []
+
+    class Manager:
+        def create_conclusion(self, session_key, content):
+            conclusion_calls.append((session_key, content))
+
+    provider._config = _configured_tools_config(init_on_session_start=True)
+    provider._manager = Manager()
+    provider._session_key = "test-session"
+    provider._session_initialized = True
+    provider._turn_author = {
+        "id": "machine:kanban",
+        "name": "kanban",
+        "is_bot": False,
+        "is_machine": True,
+    }
+
+    provider.on_memory_write("add", "user", "machine-generated profile text")
+
+    assert conclusion_calls == []
+
+
+def test_explicit_human_snapshot_beats_later_machine_turn_stash():
+    """A queued human write must not inherit the next synthesized turn's provider state."""
+    provider = HonchoMemoryProvider()
+    manager_calls = []
+    write_done = threading.Event()
+
+    class Manager:
+        def resolve_author_peer_id(self, session_key, author_id, author_name=None):
+            return None
+
+        def get_or_create(self, session_key, **kwargs):
+            manager_calls.append(session_key)
+            return SimpleNamespace(add_message=lambda role, content, **message_kwargs: None)
+
+        def save(self, session):
+            write_done.set()
+
+    provider._config = _configured_tools_config(init_on_session_start=True)
+    provider._manager = Manager()
+    provider._session_key = "test-session"
+    provider._session_initialized = True
+    provider._turn_author = {
+        "id": "machine:goal-continuation",
+        "name": "goal-continuation",
+        "is_bot": False,
+        "is_machine": True,
+    }
+
+    provider.sync_turn("human question", "human-visible reply", turn_author={})
+
+    assert write_done.wait(timeout=5), "explicit human write was lost to the later machine stash"
+    assert manager_calls == ["test-session"]
+
 def test_honcho_sync_turn_does_not_suppress_genuine_user_messages():
     """Genuine user messages that mention gateway terms must still be stored."""
     genuine = (

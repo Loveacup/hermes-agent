@@ -270,12 +270,14 @@ def test_turn_author_is_normalized_then_reaches_on_turn_start_and_the_agent_stas
     agent, mm = _agent_with_memory_manager()
 
     _build(agent, user_message="what did we decide about the deploy pipeline?",
-           turn_author={"id": " bot:al\x00pha ", "name": "Alpha", "is_bot": 1, "x": 1})
+           turn_author={"id": " machine:kanban ", "name": "Kanban", "is_machine": 1, "x": 1})
 
     kwargs = mm.on_turn_start.call_args.kwargs
-    assert (kwargs["author_id"], kwargs["author_name"], kwargs["author_is_bot"]) == ("bot:alpha", "Alpha", True)
+    assert (kwargs["author_id"], kwargs["author_name"], kwargs["author_is_bot"],
+            kwargs["author_is_machine"]) == ("machine:kanban", "Kanban", False, True)
     # The end-of-turn sync reads this back off the agent.
-    assert agent._turn_author == {"id": "bot:alpha", "name": "Alpha", "is_bot": True}
+    assert agent._turn_author == {
+        "id": "machine:kanban", "name": "Kanban", "is_bot": False, "is_machine": True}
 
 
 def test_turn_without_author_clears_previous_bot_author():

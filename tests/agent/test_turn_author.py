@@ -5,6 +5,7 @@ import pytest
 
 from agent.turn_author import (
     TURN_AUTHOR_ENV,
+    machine_turn_author,
     parse_turn_author,
     take_turn_author_from_env,
     turn_author_env,
@@ -22,6 +23,17 @@ class TestParseTurnAuthor:
     ])
     def test_junk_and_authors_without_id_or_name_return_none(self, raw):
         assert parse_turn_author(raw) is None
+
+    def test_machine_author_is_structured_and_survives_normalization(self):
+        author = machine_turn_author("kanban")
+
+        assert author == {
+            "id": "machine:kanban",
+            "name": "kanban",
+            "is_bot": False,
+            "is_machine": True,
+        }
+        assert parse_turn_author(author) == author
 
 
 class TestEnvCarrier:

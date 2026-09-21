@@ -136,7 +136,7 @@ class MemoryProvider(ABC):
         turn_author: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Persist a completed turn (non-blocking). ``messages`` is the OpenAI-style list so far.
-        ``turn_author`` (``{"id", "name", "is_bot"}``) is who wrote the user side; the manager sends it only to signatures that accept it."""
+        ``turn_author`` names who wrote the user side and may mark trusted synthesized turns with ``is_machine``."""
 
     @abstractmethod
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
@@ -152,9 +152,8 @@ class MemoryProvider(ABC):
     # -- Optional hooks (override to opt in) ---------------------------------
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
-        """Per-turn tick. kwargs may include remaining_tokens, model, platform, tool_count, author_id, author_name,
-        author_is_bot. The author trio names who wrote THIS turn (None, None, False without one): a shared session
-        carries several participants, so a provider keying durable state on identity must read it per turn."""
+        """Per-turn tick. Author kwargs include id, name, bot, and trusted-machine flags.
+        A shared session carries several participants, so durable-state providers must read them per turn."""
 
     def identity_signature(self) -> Dict[str, Any]:
         """Identity-mapping values that must bust a cached gateway agent when they change (writer identity, alias

@@ -37,6 +37,18 @@ def _bot_flag(value: Any) -> bool:
         return value.strip().lower() in _TRUTHY
     return isinstance(value, (bool, int)) and bool(value)
 
+def machine_turn_author(source: str) -> Dict[str, Any]:
+    """Trusted in-process author for a synthesized turn that must not become human memory."""
+    name = _clean_text(source) or "internal"
+    ident = "".join(ch.lower() if ch.isalnum() or ch in "._-" else "-" for ch in name).strip("-")
+    return {
+        "id": f"machine:{ident or 'internal'}",
+        "name": name,
+        "is_bot": False,
+        "is_machine": True,
+    }
+
+
 
 def bot_author_id(profile: str, origin: Optional[str] = None) -> str:
     """``bot:<profile>`` for a bot on the recipient's own install, ``bot:<origin>/<profile>`` for one on another
@@ -56,11 +68,14 @@ def local_origin() -> str:
 
 
 def parse_turn_author(raw: Any) -> Optional[Dict[str, Any]]:
-    """Normalize a dict or JSON string into ``{"id", "name", "is_bot"}``; None for anything else or without id and name.
+    """Normalize a human, bot, or trusted machine author; None without an id or name.
+
     The id is whatever the transport knows the sender by: ``bot:<profile>`` on a bot-mode delivery inside one
     install, ``bot:<connection>/<profile>`` when the Desktop relayed it from another machine,
     ``bot:<hostname>/<profile>`` on a peer dm, the platform user id elsewhere.
-    An ``origin`` field qualifies a bare ``bot:<profile>`` id the same way."""
+    An ``origin`` field qualifies a bare ``bot:<profile>`` id the same way. ``is_machine`` is retained only when
+    true so existing human and bot author dictionaries keep their stable three-field shape.
+    """
     try:
         if isinstance(raw, (str, bytes)):
             raw = json.loads(raw)
@@ -73,6 +88,8 @@ def parse_turn_author(raw: Any) -> Optional[Dict[str, Any]]:
         }
         if author["id"] is None and author["name"] is None:
             return None
+        if _bot_flag(raw.get("is_machine")):
+            author["is_machine"] = True
         origin = _clean_text(raw.get("origin"))
         if origin and author["id"] and author["id"].startswith("bot:") and "/" not in author["id"]:
             author["id"] = _clean_text(bot_author_id(author["id"][len("bot:"):], origin))

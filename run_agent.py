@@ -931,10 +931,10 @@ class AIAgent(
             return
         try:
             sync_kwargs = {"session_id": self.session_id or "", **({"messages": messages} if messages is not None else {})}
-            # Stashed by build_turn_context() for this turn, None on a human turn.
+            # Snapshot every turn, including an explicit empty human author. The serialized memory worker may run
+            # after a synthesized follow-up has replaced the provider's current-turn author.
             turn_author = getattr(self, "_turn_author", None)
-            if turn_author is not None:
-                sync_kwargs["turn_author"] = turn_author
+            sync_kwargs["turn_author"] = dict(turn_author) if isinstance(turn_author, dict) else {}
             self._memory_manager.sync_all(user_text, response_text, **sync_kwargs)
             # Sibling of the build_turn_context() prefetch gate: don't key recall on zero-signal prompts.
             if not is_trivial_prompt(user_text):

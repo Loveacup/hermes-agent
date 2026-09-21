@@ -414,11 +414,12 @@ def _after_complete_turn(sid: str, session: dict, st: _TurnRun, raw: Any) -> Non
 
 def _dispatch_followup_turn(rid, sid: str, session: dict, prompt: Any, what: str, *,
                             on_done=None, on_error=None) -> None:
-    """Chain one follow-up turn (caller set ``running``); on failure run ``on_error``, log,
-    release ``running``."""
+    """Chain one machine-generated follow-up turn; release ``running`` on failure."""
     try:
+        from agent.turn_author import machine_turn_author
         _emit("message.start", sid)
-        _run_prompt_submit(rid, sid, session, prompt)
+        _run_prompt_submit(
+            rid, sid, session, prompt, turn_author=machine_turn_author("goal-continuation"))
         if on_done is not None:
             on_done()
     except Exception as exc:

@@ -9,6 +9,84 @@ from agent.notification_presentation import notification_turn
 from tui_gateway import server
 
 
+
+def test_tui_notification_submit_stamps_trusted_machine_author(monkeypatch):
+    import contextlib
+
+    submitted = []
+    monkeypatch.setattr(server, "_session_profile_runtime_scope", lambda _session: contextlib.nullcontext())
+    monkeypatch.setattr(server, "_emit", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        "gateway.warning_notifications.render_notification",
+        lambda emit, **_kwargs: emit(),
+    )
+    monkeypatch.setattr(
+        server,
+        "_run_prompt_submit",
+        lambda *args, **kwargs: submitted.append((args, kwargs)),
+    )
+
+    server._notif_submit("rid", "sid", {}, "arbitrary machine text", "notification failed")
+
+    assert submitted[0][1]["turn_author"] == {
+        "id": "machine:tui-notification",
+        "name": "tui-notification",
+        "is_bot": False,
+        "is_machine": True,
+    }
+
+
+def test_tui_heartbeat_and_loop_wakeups_stamp_machine_sources(monkeypatch):
+    submitted = []
+    monkeypatch.setattr(server, "_notif_claim_turn", lambda _session: True)
+    monkeypatch.setattr(server, "_notif_release_turn", lambda _session: None)
+    monkeypatch.setattr(server, "_notif_gateway_owns_heartbeat", lambda _session, _key: False)
+    monkeypatch.setattr(server, "_loop_route_is_gateway_chat", lambda _state: False)
+    monkeypatch.setattr(server, "_emit", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        server,
+        "_run_prompt_submit",
+        lambda *args, **kwargs: submitted.append((args, kwargs)) or True,
+    )
+
+    heartbeat_state = SimpleNamespace(is_due=lambda: True, fire_count=1)
+
+    class HeartbeatManager:
+        def __init__(self, session_id):
+            self.state = heartbeat_state
+
+        def is_active(self):
+            return True
+
+        def due_prompt(self):
+            return "heartbeat prompt"
+
+    loop_state = SimpleNamespace(ticks_fired=1, route={})
+
+    class LoopManager:
+        def __init__(self, session_id):
+            self.state = loop_state
+
+        def is_due(self):
+            return True
+
+        def fire_tick(self):
+            return "loop prompt"
+
+    monkeypatch.setattr("hermes_cli.heartbeat.HeartbeatManager", HeartbeatManager)
+    monkeypatch.setattr("hermes_cli.loops.LoopManager", LoopManager)
+    monkeypatch.setattr("hermes_cli.loops.goal_blocks_loop_tick", lambda _key: False)
+
+    session = {"session_key": "session", "history_lock": threading.RLock()}
+    server._maybe_fire_tui_heartbeat_tick("sid", session)
+    server._maybe_fire_tui_loop_tick("sid", session)
+
+    assert [call[1]["turn_author"]["id"] for call in submitted] == [
+        "machine:heartbeat",
+        "machine:loop",
+    ]
+    assert all(call[1]["turn_author"]["is_machine"] for call in submitted)
+
 @pytest.mark.parametrize("muted", [False, True])
 def test_real_tui_emitter_keeps_control_frames_and_restores_callbacks(monkeypatch, muted):
     frames = []

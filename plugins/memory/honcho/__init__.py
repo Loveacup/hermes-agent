@@ -722,12 +722,16 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             return {}
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
-        """Track turn count for cadence, and record who wrote this turn: a shared session carries
-        several participants, and the peer resolved at session init only names whoever opened it."""
+        """Track turn count and the trusted source of this turn for every write path."""
         self._recall_generation = object()
         self._turn_count = turn_number
-        self._turn_author = {"id": kwargs.get("author_id") or None, "name": kwargs.get("author_name") or None,
-                             "is_bot": bool(kwargs.get("author_is_bot"))}
+        self._turn_author = {
+            "id": kwargs.get("author_id") or None,
+            "name": kwargs.get("author_name") or None,
+            "is_bot": bool(kwargs.get("author_is_bot")),
+        }
+        if kwargs.get("author_is_machine"):
+            self._turn_author["is_machine"] = True
 
     def on_session_switch(self, new_session_id: str, **kwargs) -> None:
         """Discard in-flight recall even when the configured backend session is pinned."""
@@ -774,11 +778,12 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self, user_content: str, assistant_content: str, *, session_id: str = "",
         turn_author: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Record the conversation turn in Honcho (non-blocking), chunking messages that
-        exceed the Honcho API limit. Honors saveMessages: false. ``turn_author`` names who wrote
-        the user side. The ``on_turn_start`` stash is the fallback for callers that never pass it.
-        A bot author's turn is written into that bot's own a2a session, never the human's."""
+        """Record a completed human or bot turn; trusted machine turns never reach Honcho."""
         if not self._writes_enabled():
+            return
+        author = turn_author if isinstance(turn_author, dict) else self._turn_author
+        if author.get("is_machine"):
+            logger.debug("Honcho sync skipped trusted machine-generated turn")
             return
         if _is_internal_gateway_turn(user_content):
             logger.debug("Honcho sync skipped machine-generated gateway turn")
@@ -794,7 +799,6 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         if not clean_user_content and not clean_assistant_content:
             return
 
-        author = turn_author if isinstance(turn_author, dict) else self._turn_author
         session_kwargs: dict[str, str] = {}
         if author.get("is_bot"):
             # A bot's turn never lands in the human's session: its own a2a session or nothing.
@@ -868,8 +872,8 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         for interface compatibility, not yet threaded into the conclusion payload)."""
         if action != "add" or target != "user" or not content:
             return
-        if self._turn_author.get("is_bot"):
-            logger.debug("Honcho memory mirror skipped during a bot-authored turn")
+        if self._turn_author.get("is_bot") or self._turn_author.get("is_machine"):
+            logger.debug("Honcho memory mirror skipped during a non-human turn")
             return
         if not self._writes_enabled() or not self._ready_or_kick_init():
             return
