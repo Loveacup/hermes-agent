@@ -511,7 +511,7 @@ class CLILoopsMixin:
                             continue
                         prompt = mgr.due_prompt()
                         if prompt:
-                            self._next_turn_machine_source = "heartbeat"
+                            self.__dict__.setdefault("_machine_prompts", {})[prompt] = "heartbeat"
                             self._pending_input.put(prompt)
                     except Exception as exc:
                         logging.debug("heartbeat watchdog tick failed: %s", exc)
@@ -544,7 +544,7 @@ class CLILoopsMixin:
             if prompt:
                 from cli import _DIM, _RST, _cprint
                 _cprint(f"  {_DIM}▶ Goal barrier lifted — resuming.{_RST}")
-                self._next_turn_machine_source = "goal-continuation"
+                self.__dict__.setdefault("_machine_prompts", {})[prompt] = "goal-continuation"
                 self._pending_input.put(prompt)
         except Exception as exc:
             logging.debug("parked-goal resume check failed: %s", exc)
@@ -585,7 +585,7 @@ class CLILoopsMixin:
             tick_no = state.ticks_fired if state else "?"
             _cprint(f"  {_DIM}↻ /loop wakeup #{tick_no} firing…{_RST}")
             if not wakeup.lstrip().startswith("/"):  # slash ticks run as commands, not chat turns
-                self._next_turn_machine_source = "loop"
+                self.__dict__.setdefault("_machine_prompts", {})[wakeup] = "loop"
             self._pending_input.put(wakeup)
         except Exception as exc:
             logging.debug("loop tick injection failed: %s", exc)
@@ -711,7 +711,7 @@ class CLILoopsMixin:
             prompt = decision.get("continuation_prompt")
             if prompt:
                 try:
-                    self._next_turn_machine_source = "goal-continuation"
+                    self.__dict__.setdefault("_machine_prompts", {})[prompt] = "goal-continuation"
                     self._pending_input.put(prompt)
                 except Exception as exc:
                     logging.debug("goal continuation enqueue failed: %s", exc)
