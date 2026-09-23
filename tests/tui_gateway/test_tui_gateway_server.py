@@ -18182,9 +18182,11 @@ def test_notification_poller_emits_distinct_watch_matches_once(monkeypatch):
 
     turns = []
     emitted = []
+    authors = []
 
-    def _fake_run_prompt_submit(rid, sid, session, text):
+    def _fake_run_prompt_submit(rid, sid, session, text, **kwargs):
         turns.append(text)
+        authors.append(kwargs.get("turn_author"))
         with session["history_lock"]:
             session["running"] = False
 
@@ -18219,6 +18221,8 @@ def test_notification_poller_emits_distinct_watch_matches_once(monkeypatch):
         assert "READY on port 8000" in status_text
         assert "READY on port 9000" in status_text
         assert len(turns) == 3
+        # Watch-match wakeups are gateway-generated and must never be stored as human memory.
+        assert all((author or {}).get("is_machine") for author in authors), authors
     finally:
         server._sessions.pop("sid_watch_dedup", None)
         while not process_registry.completion_queue.empty():
