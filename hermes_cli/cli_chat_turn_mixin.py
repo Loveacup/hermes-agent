@@ -348,7 +348,15 @@ class CLIChatTurnMixin:
             from agent.notification_presentation import notification_turn
             muted = getattr(turn, "mute_notification_reply", False)
             with notification_turn(self.agent, muted=muted, session_id=self.session_id):
+                # Loop/heartbeat/goal wakeups queue a one-shot machine source: never human memory.
+                _machine_source = getattr(self, "_next_turn_machine_source", None)
+                self._next_turn_machine_source = None
+                _author_kwargs = {}
+                if _machine_source:
+                    from agent.turn_author import machine_turn_author
+                    _author_kwargs["turn_author"] = machine_turn_author(_machine_source)
                 turn.result = self.agent.run_conversation(
+                    **_author_kwargs,
                     user_message=agent_message,
                     conversation_history=self.conversation_history[:-1],
                     stream_callback=None if muted else turn.stream_callback, task_id=self.session_id,
