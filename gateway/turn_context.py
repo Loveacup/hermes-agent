@@ -42,6 +42,8 @@ class TurnContext:
     message: Optional[str] = None  # the only rebindable field
     # Trusted author for a synthesized gateway entry; None means derive the platform user.
     turn_author: Optional[dict] = None
+    # Trusted provenance from a process-created startup resume event; never infer from message text.
+    synthetic_resume: bool = False
     # turn parameters / config snapshots (read-only in run_sync)
     history: Any = None
     context_prompt: Optional[str] = None

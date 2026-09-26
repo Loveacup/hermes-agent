@@ -1624,7 +1624,6 @@ class TurnRunner:
             _last_transcript_timestamp, _prepare_resume_pending_message, build_resume_recovery_note,
         )
         ctx = self._ctx
-        synthetic_resume_message = isinstance(ctx.message, str) and not ctx.message.strip()
         persist_override: Optional[Any] = ctx.persist_user_message
         self._prepend_pending_note("_pending_model_notes")
         # Auto-continue: history ending with a tool result means the previous turn was cut off
@@ -1639,7 +1638,7 @@ class TurnRunner:
                 entry = self._runner.session_store._entries.get(ctx.session_key)
         resume_pending = entry is not None and getattr(entry, "resume_pending", False)
         resume_reason = (getattr(entry, "resume_reason", None) or "restart_timeout") if resume_pending else None
-        if resume_pending and synthetic_resume_message:
+        if ctx.synthetic_resume:
             from agent.turn_author import machine_turn_author
             ctx.turn_author = machine_turn_author("gateway-resume")
         # resume_pending freshness ALSO uses the restart watchdog's ``last_resume_marked_at`` (the true
@@ -1649,7 +1648,7 @@ class TurnRunner:
             getattr(entry, "last_resume_marked_at", None), window_secs=window,
         )
         if resume_pending and (interruption_is_fresh or mark_is_fresh):
-            # Empty message = the startup auto-resume turn; there is no NEW user message.
+            # Resume guidance is separate from author provenance: captionless media can also have empty text.
             ctx.message, persist_override = _prepare_resume_pending_message(
                 resume_reason, ctx.message, interactive=self._resume_note_interactive(),
             )
@@ -1663,9 +1662,8 @@ class TurnRunner:
                 + ctx.message
             )
         self._prepend_pending_note("_pending_skills_reload_notes")
-        # Safety net: a startup auto-resume event carries empty text; if the resume_pending branch
-        # did not fire (freshness signals disagreed, marker cleared) we must NOT hand the model a blank
-        # user turn. Restricted to resume_pending sessions so caption-less image turns are untouched.
+        # Safety net: an empty text segment still needs recovery guidance, including captionless media.
+        # Explicit startup provenance above, not the text value, determines whether its author is machine.
         if isinstance(ctx.message, str) and not ctx.message.strip() and resume_pending:
             ctx.message = build_resume_recovery_note(resume_reason, "", interactive=self._resume_note_interactive())
         return persist_override, ctx.persist_user_timestamp
