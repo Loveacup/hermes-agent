@@ -1624,6 +1624,7 @@ class TurnRunner:
             _last_transcript_timestamp, _prepare_resume_pending_message, build_resume_recovery_note,
         )
         ctx = self._ctx
+        synthetic_resume_message = isinstance(ctx.message, str) and not ctx.message.strip()
         persist_override: Optional[Any] = ctx.persist_user_message
         self._prepend_pending_note("_pending_model_notes")
         # Auto-continue: history ending with a tool result means the previous turn was cut off
@@ -1638,6 +1639,9 @@ class TurnRunner:
                 entry = self._runner.session_store._entries.get(ctx.session_key)
         resume_pending = entry is not None and getattr(entry, "resume_pending", False)
         resume_reason = (getattr(entry, "resume_reason", None) or "restart_timeout") if resume_pending else None
+        if resume_pending and synthetic_resume_message:
+            from agent.turn_author import machine_turn_author
+            ctx.turn_author = machine_turn_author("gateway-resume")
         # resume_pending freshness ALSO uses the restart watchdog's ``last_resume_marked_at`` (the true
         # interruption stamp): the transcript clock can be hours older for an active thread, and the
         # startup auto-resume turn has empty text, so gating on it alone yields a blank user message.
@@ -1700,9 +1704,12 @@ class TurnRunner:
             api_message = _wrap_current_message_with_observed_context(self._native_image_run_message(), observed_group_context)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
             if _accepts_keyword(agent.run_conversation, "turn_author"):
-                # Sent on every transport: a provider gating durable writes needs the bot flag in a DM too.
-                kwargs["turn_author"] = {"id": ctx.source.user_id or None, "name": ctx.source.user_name or None,
-                                         "is_bot": bool(getattr(ctx.source, "is_bot", False))}
+                # Synthesized restart resumption is not a message from the platform user.
+                kwargs["turn_author"] = ctx.turn_author if ctx.turn_author is not None else {
+                    "id": ctx.source.user_id or None,
+                    "name": ctx.source.user_name or None,
+                    "is_bot": bool(getattr(ctx.source, "is_bot", False)),
+                }
             if persist_user_message_override is not None:
                 kwargs["persist_user_message"] = persist_user_message_override
             elif observed_group_context:

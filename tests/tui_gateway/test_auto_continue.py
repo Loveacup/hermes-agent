@@ -222,6 +222,66 @@ def test_concluded_turn_clears_marker(emits, turn_env, marker_home):
     assert read_turn_marker(marker_home, "session-key") is None
 
 
+
+def test_tui_interactive_turn_keeps_human_honcho_writes(monkeypatch, emits, turn_env, marker_home):
+    """A typed TUI turn still writes as the human after synthesized turns are gated."""
+    from types import SimpleNamespace
+
+    from plugins.memory.honcho import HonchoMemoryProvider
+
+    writes = {"messages": [], "conclusions": []}
+    provider = HonchoMemoryProvider()
+
+    class Manager:
+        def get_or_create(self, *_args, **_kwargs):
+            return SimpleNamespace(add_message=lambda role, content, **_kw:
+                                   writes["messages"].append(content) if role == "user" else None)
+
+        def save(self, _session):
+            return None
+
+        def resolve_author_peer_id(self, *_args, **_kwargs):
+            return None
+
+        def create_conclusion(self, _session_key, content):
+            writes["conclusions"].append(content)
+
+    provider._config = SimpleNamespace(message_max_chars=25000, a2a_sessions=True)
+    provider._manager = Manager()
+    provider._session_key = "session-key"
+    provider._session_initialized = True
+    provider._writes_enabled = lambda: True
+    provider._ready_or_kick_init = lambda: True
+    provider._spawn_write = lambda fn, _name, _fail: (fn(), None)[1]
+    observed = []
+
+    class Agent:
+        session_id = "session-key"
+        clear_interrupt = lambda self: None
+
+        def run_conversation(self, message, **kwargs):
+            author = kwargs.get("turn_author")
+            observed.append(author)
+            author = author if isinstance(author, dict) else {}
+            provider.on_turn_start(
+                1, str(message), author_id=author.get("id"), author_name=author.get("name"),
+                author_is_bot=author.get("is_bot", False),
+                author_is_machine=author.get("is_machine", False),
+            )
+            provider.sync_turn(str(message), "response", session_id=self.session_id, turn_author=author)
+            provider.on_memory_write("add", "user", "a fact from this turn")
+            return {"final_response": "done", "messages": []}
+
+    session = _session(agent=Agent())
+    server._run_prompt_submit("rid", "sid", session, "typed human turn")
+
+    assert observed == [None]
+    assert writes == {
+        "messages": ["typed human turn"],
+        "conclusions": ["a fact from this turn"],
+    }
+
+
 def test_handled_failure_still_clears_marker(emits, turn_env, marker_home):
     """An exception is a CONCLUDED turn (terminal frame + retained snapshot own
     recovery) — only a process death may leave the marker behind."""

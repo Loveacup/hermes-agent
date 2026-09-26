@@ -40,6 +40,8 @@ class TurnContext:
     _progress_metadata: Optional[dict] = None
     _progress_reply_to: Optional[Any] = None
     message: Optional[str] = None  # the only rebindable field
+    # Trusted author for a synthesized gateway entry; None means derive the platform user.
+    turn_author: Optional[dict] = None
     # turn parameters / config snapshots (read-only in run_sync)
     history: Any = None
     context_prompt: Optional[str] = None

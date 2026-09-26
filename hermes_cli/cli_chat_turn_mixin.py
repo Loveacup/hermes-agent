@@ -354,6 +354,8 @@ class CLIChatTurnMixin:
                 if _machine_source:
                     from agent.turn_author import machine_turn_author
                     _author_kwargs["turn_author"] = machine_turn_author(_machine_source)
+                elif getattr(self, "_single_query_turn_author", None) is not None:
+                    _author_kwargs["turn_author"] = self._single_query_turn_author
                 turn.result = self.agent.run_conversation(
                     **_author_kwargs,
                     user_message=agent_message,

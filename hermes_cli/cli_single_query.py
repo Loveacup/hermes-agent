@@ -49,6 +49,17 @@ def _interrupt_agent_for_signal(agent, signum) -> None:
         pass  # never block signal handling
 
 
+def _noninteractive_turn_author():
+    """Consume a trusted caller author or classify this noninteractive entry as automation."""
+    from agent.turn_author import machine_turn_author, take_turn_author_from_env
+
+    author = take_turn_author_from_env()
+    if author is not None:
+        return author
+    source = "kanban-worker" if os.environ.get("HERMES_KANBAN_TASK") else "cli-single-query"
+    return machine_turn_author(source)
+
+
 def _run_kanban_goal_loop_q(cli: "HermesCLI", first_response: str, run_turn=None, log=None) -> None:
     """Drive a kanban goal_mode worker through ``goals.run_kanban_goal_loop`` after its first turn.
 
@@ -57,6 +68,7 @@ def _run_kanban_goal_loop_q(cli: "HermesCLI", first_response: str, run_turn=None
     worker log is made of. The caller swallows all errors: a broken loop must never wedge a worker.
     """
     from cli import _int_or, _sync_cli_session_id_from_agent
+    from agent.interrupt_compat import _accepts_keyword
     task_id = (os.environ.get("HERMES_KANBAN_TASK") or "").strip()
     if not task_id:
         return
@@ -80,7 +92,12 @@ def _run_kanban_goal_loop_q(cli: "HermesCLI", first_response: str, run_turn=None
         return
 
     def _quiet_turn(prompt: str) -> str:
-        result = cli.agent.run_conversation(user_message=prompt, conversation_history=cli.conversation_history)
+
+        run_kwargs = {"user_message": prompt, "conversation_history": cli.conversation_history}
+        turn_author = getattr(cli, "_single_query_turn_author", None)
+        if turn_author is not None and _accepts_keyword(cli.agent.run_conversation, "turn_author"):
+            run_kwargs["turn_author"] = turn_author
+        result = cli.agent.run_conversation(**run_kwargs)
         _sync_cli_session_id_from_agent(cli)
         resp = result.get("final_response", "") if isinstance(result, dict) else str(result)
         if resp:
@@ -180,19 +197,21 @@ def _single_query_exit_code(result, *, credentials_rate_limited: bool = False) -
 def _run_quiet_single_query(cli, effective_query, emitter=None):
     """Quiet (-Q) one-shot turn: run, print the response (stderr for errors/session_id), then sys.exit with the automation exit code.
     With a ``StreamJsonEmitter`` the final answer and the exit line become the terminal ``result`` JSONL record instead.
-    HERMES_TURN_AUTHOR (set only by a bot-to-bot dispatcher) is consumed here so tool subprocesses do not inherit it.
+    HERMES_TURN_AUTHOR is consumed here; an unmarked noninteractive turn receives a machine author.
     Nested Bot Mode notifies bind this session's key (not the dispatcher's) and resume in-process
     before stdout is printed, so a teammate reply is the quiet run's final answer rather than a
     stranded receipt."""
     from cli import _emit_interrupted_session_end, _run_kanban_goal_loop_q, _single_query_exit_code, _sync_cli_session_id_from_agent
     from agent.interrupt_compat import _accepts_keyword
-    from agent.turn_author import take_turn_author_from_env
+
     from hermes_cli.quiet_single_query import (
         adopt_unanswered_turn, bind_quiet_session_key, continue_quiet_notify_completions,
         exit_single_query, quiet_notify_linger_seconds, take_turn_report_path, write_turn_report,
     )
 
-    author = take_turn_author_from_env()
+    author = getattr(cli, "_single_query_turn_author", None)
+    if author is None:
+        author = _noninteractive_turn_author()
     # A spawner that bounds only the turn (cron Bot Chat lane) learns the outcome from this
     # report, written before the linger below; popped so tool subprocesses do not inherit it.
     turn_report_path = take_turn_report_path()
@@ -428,6 +447,9 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
     ``stream_json`` (implies quiet) swaps the plain-text final answer for the JSONL event protocol."""
     from cli import _SeededQueryMessage, _collect_kanban_task_images, _collect_query_images, _configure_quiet_agent, _finalize_single_query, _route_single_query_images, _run_kanban_goal_loop_chat, _run_quiet_single_query, _should_seed_interactive, _single_query_exit_code
     if _should_seed_interactive(query, image, quiet, oneshot):
+        from agent.turn_author import take_turn_author_from_env
+        take_turn_author_from_env()
+        cli._single_query_turn_author = None
         seeded_query, seeded_images = _collect_query_images(query, image)
         logger.info(
             "Seeding interactive session with -q prompt (%d chars, %d images)",
@@ -435,6 +457,7 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
         )
         cli._seeded_first_message = _SeededQueryMessage(seeded_query, seeded_images)
         return cli.run()
+    cli._single_query_turn_author = _noninteractive_turn_author()
     cli._single_query_mode = True  # agent waits the full MCP cold-start before its only tool snapshot
     # Only the interactive run loop set this, so plugin tools dispatched from a `-q`/`-Q` turn got no
     # parent_agent (PluginContext.dispatch_tool reads it) — #67597.

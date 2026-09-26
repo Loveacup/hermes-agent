@@ -1,7 +1,7 @@
-"""``hermes chat -Q`` passes the dispatcher's HERMES_TURN_AUTHOR to ``run_conversation`` as ``turn_author``.
+"""Quiet one-shot CLI turns carry automation attribution unless a trusted dispatcher supplies one.
 
-A bot-to-bot delivery runs the recipient's turn as a ``-Q`` subprocess with that variable set.
-A human's ``-Q`` run has it unset and the turn stays unattributed.
+A bot or human dispatcher author is passed through ``HERMES_TURN_AUTHOR``; an unmarked noninteractive
+``-Q`` invocation is classified as machine-authored. TTY-seeded ``-q`` turns use the interactive path.
 """
 
 from __future__ import annotations
@@ -47,6 +47,17 @@ def test_quiet_one_shot_passes_turn_author_from_env(monkeypatch, capsys):
     recorded = _run(monkeypatch, json.dumps(AUTHOR))
     assert recorded == [{"user_message": "hello", "conversation_history": [], "turn_author": AUTHOR}]
     assert capsys.readouterr().out.strip() == "ok"
+
+
+def test_quiet_one_shot_defaults_to_machine_author(monkeypatch):
+    from agent.turn_author import machine_turn_author
+
+    recorded = _run(monkeypatch, None)
+    assert recorded == [{
+        "user_message": "hello",
+        "conversation_history": [],
+        "turn_author": machine_turn_author("cli-single-query"),
+    }]
 
 
 def test_quiet_one_shot_consumes_the_variable_before_the_turn(monkeypatch):
