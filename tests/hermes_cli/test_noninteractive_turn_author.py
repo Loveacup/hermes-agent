@@ -251,11 +251,12 @@ def test_noninteractive_explicit_human_author_keeps_user_writes(monkeypatch):
     }
 
 
+@pytest.mark.parametrize("ledger", [False, True])
 @pytest.mark.parametrize(
     "explicit_author",
     [None, {"id": "human:alex", "name": "Alex", "is_bot": False}],
 )
-def test_oneshot_entry_preserves_supplied_author_or_defaults_to_machine(monkeypatch, explicit_author):
+def test_oneshot_entry_preserves_supplied_author_or_defaults_to_machine(monkeypatch, explicit_author, ledger):
     from agent.turn_author import machine_turn_author
     from hermes_cli import oneshot, runtime_provider
 
@@ -292,8 +293,16 @@ def test_oneshot_entry_preserves_supplied_author_or_defaults_to_machine(monkeypa
     monkeypatch.setattr("hermes_cli.mcp_startup.ensure_mcp_discovery_before_agent_build", lambda **_kwargs: None)
     monkeypatch.setattr("hermes_constants.resolve_reasoning_config", lambda *_args: {})
     monkeypatch.setattr("run_agent.AIAgent", Agent)
+    aux_before_sentinel = {"aux": "before-run"}
+    attached = []
+    monkeypatch.setattr(oneshot, "_auxiliary_usage", lambda *_args: aux_before_sentinel)
+    monkeypatch.setattr(oneshot, "_attach_auxiliary_usage",
+                        lambda _result, _db, aux_before, **_kwargs: attached.append(aux_before))
 
-    response, _result = oneshot._run_agent("automation prompt", toolsets=["terminal"], use_config_toolsets=False)
+    response, _result = oneshot._run_agent(
+        "automation prompt", toolsets=["terminal"], use_config_toolsets=False, ledger=ledger)
+
+    assert attached == ([aux_before_sentinel] if ledger else [])
 
     assert response == "ok"
     expected_author = explicit_author or machine_turn_author("cli-oneshot")

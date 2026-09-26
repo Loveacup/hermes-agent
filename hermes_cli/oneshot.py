@@ -604,6 +604,7 @@ def _run_agent(
         run_kwargs = {"conversation_history": conversation_history or None}
         if _accepts_keyword(agent.run_conversation, "turn_author"):
             run_kwargs["turn_author"] = turn_author
+        aux_before = _auxiliary_usage(session_db, resume_sid) if ledger else {}
         result = agent.run_conversation(prompt, **run_kwargs)
         if ledger:
             _attach_auxiliary_usage(result, session_db, aux_before,
