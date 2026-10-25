@@ -327,7 +327,10 @@ def admission_display(payload):
 
 
 def _route_identity(source):
-    return {key: value for key, value in source.to_dict().items() if key != 'message_id'}
+    # Origins retain old labels and auto-thread creation hints; neither identifies the recipient.
+    return {key: value for key, value in source.to_dict().items()
+            if key not in ('message_id', 'user_name', 'chat_name', 'chat_topic',
+                           'auto_thread_created', 'auto_thread_initial_name')}
 
 
 def committed_route_envelope(authority, entry):
