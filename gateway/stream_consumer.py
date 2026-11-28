@@ -32,6 +32,7 @@ from gateway.response_filters import (
     is_intentional_silence_response as _is_intentional_silence_response,
     is_partial_silence_marker as _is_partial_silence_marker,
     ends_with_partial_silence_marker as _ends_with_partial_silence_marker,
+    strip_leading_silence_marker as _strip_leading_silence_marker,
     strip_trailing_silence_marker as _strip_trailing_silence_marker)
 from gateway.stream_consumer_directives import has_pending_media_directive, strip_image_tags_for_display
 from gateway.stream_consumer_fences import ensure_closed_code_fences
@@ -429,7 +430,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
 
     def on_commentary(self, text: str) -> None:
         """Queue a completed interim assistant commentary message."""
-        if text:
+        text = _strip_leading_silence_marker(text)
+        if text and not _is_intentional_silence_response(text):
             self._queue.put((_COMMENTARY, text))
 
     def flush_pending_sync(self, timeout: float = 5.0) -> bool:
@@ -598,6 +600,14 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     continue
                 if tick.got_reopen_seed:
                     await self._eager_reopen_seed()
+                    continue
+
+                if tick.got_segment_break and _is_intentional_silence_response(
+                    self._clean_for_display(self._accumulated)
+                ):
+                    # The completed item was a control marker, not the next item's prefix.
+                    self._accumulated = self._stream_ledger = ""
+                    self._signal_flush(tick.flush_event)
                     continue
 
                 if tick.got_done:
@@ -813,6 +823,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
 
     def _should_edit(self, tick: _Tick) -> bool:
         """Decide whether this tick flushes an edit/frame."""
+        # Commentary ticks finalize the current buffer too; they must not bypass this gate.
+        if _is_intentional_silence_response(self._clean_for_display(self._accumulated)):
+            return False
         if not tick.is_interim:
             return True
         if self.cfg.buffer_only:
@@ -1151,5 +1164,5 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
     def _display_text(text: str) -> str:
         """``_clean_for_display`` without the redaction: for per-tick checks and for frames
         already redacted incrementally (``_redact_settled_text``)."""
-        return _strip_trailing_silence_marker(
-            strip_image_tags_for_display(_BasePlatformAdapter.strip_media_directives_for_display(text)))
+        return _strip_trailing_silence_marker(_strip_leading_silence_marker(
+            strip_image_tags_for_display(_BasePlatformAdapter.strip_media_directives_for_display(text))))

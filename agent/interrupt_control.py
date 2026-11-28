@@ -113,11 +113,13 @@ def requeue_drained_steer(agent, steer_text: str) -> None:
     with their tickets, so a transfer in it reads unconsumed again."""
     with _ic_lock(agent, "_pending_steer_lock"):
         drained, parts = vars(agent).pop("_steer_last_drain", (None, None))
-        if drained != steer_text or not parts:
+        restored = drained == steer_text and bool(parts)
+        if not restored:
             parts = [(None, steer_text)]
         for ticket, _ in parts:
             _steer_fates(agent).pop(ticket, None)
-        _set_steer_parts(agent, _steer_parts(agent) + parts)
+        existing = _steer_parts(agent)
+        _set_steer_parts(agent, (parts + existing) if restored else (existing + parts))
 
 
 def _ic_codex_method(agent, name: str):

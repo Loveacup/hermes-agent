@@ -76,6 +76,8 @@ class GatewayTurnPersistenceMixin:
         from gateway.response_filters import is_intentional_silence_response, silence_allowed
         kind = agent_result.get("queued_terminal_display_kind", display_kind)
         expected = agent_result.get("queued_terminal_reply_expected", reply_expected)
+        if agent_result.get("_human_reply_expected"):
+            kind, expected = None, True
         if (not silent or not session_key or silence_allowed(kind, expected)
                 or not is_intentional_silence_response(agent_result.get("final_response"))):
             return
@@ -115,6 +117,8 @@ class GatewayTurnPersistenceMixin:
             _sanitize_gateway_final_response, _should_clear_resume_pending_after_turn,
         )
         response = agent_result.get("final_response") or ""
+        from gateway.response_filters import strip_leading_silence_marker
+        response = strip_leading_silence_marker(response)
         # Hidden-reasoning-only retry exhaustion: the loop's sentinel text doubles as final_response
         # and would be delivered verbatim (peer agents would ingest it as a completed turn).
         if _is_gateway_hidden_reasoning_incomplete_turn(agent_result):

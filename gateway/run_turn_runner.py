@@ -383,6 +383,15 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         def interim_assistant_cb(text: str, *, already_streamed: bool = False) -> None:
             if not ctx._run_still_current():
                 return
+            from gateway.response_filters import is_intentional_silence_response, strip_leading_silence_marker
+            text = strip_leading_silence_marker(text)
+            # A completed control marker is not commentary; final shaping still enforces replies.
+            if is_intentional_silence_response(text):
+                if stts is not None:
+                    stts.on_delta(None)
+                if already_streamed and stream_consumer is not None:
+                    stream_consumer.on_segment_break()
+                return
             unseen = False
             if local_viewer_route and not already_streamed and str(text or "").strip():
                 # LocalSessionAdapter.send publishes nothing, so unstreamed commentary handed to the
@@ -1130,12 +1139,15 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             captured = execution_result.get()
             before = (getattr(agent, 'session_prompt_tokens', 0) or 0,
                       getattr(agent, 'session_completion_tokens', 0) or 0)
-            with notification_turn(agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or ""):
+            from gateway.vault_code_prompt import code_prompt_scope
+            with code_prompt_scope(ctx), notification_turn(
+                agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or "",
+            ):
                 from gateway.response_filters import silence_allowed
                 # Where a bare marker would become the "needed a reply" warning, the agent ends a
                 # marker that follows a written reply on that reply, before transform/persistence.
-                agent._silence_marker_needs_reply = not silence_allowed(
-                    ctx.persist_user_display_kind, ctx.reply_expected)
+                agent._silence_marker_needs_reply = (getattr(ctx, "human_reply_expected", False)
+                    or not silence_allowed(ctx.persist_user_display_kind, ctx.reply_expected))
                 try:
                     result = agent.run_conversation(api_message, **kwargs)
                 finally:

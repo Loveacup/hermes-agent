@@ -92,6 +92,21 @@ def _split_trailing_line(text: str) -> tuple[str, str]:
     return head.rstrip(), tail
 
 
+def strip_leading_silence_marker(response: Any) -> Any:
+    """Strip only an unquoted, independent first control line before real text.
+
+    Keep bare markers for the turn-aware silence verdict; inline mentions and quoted
+    examples are content. No judgment about the remaining text's value is made.
+    """
+    if not isinstance(response, str):
+        return response
+    first, separator, body = response.partition("\n")
+    if (separator and body.strip()
+            and _canonical_silence_candidate(first) in LIVE_GATEWAY_SILENT_MARKERS):
+        return body.lstrip("\r\n")
+    return response
+
+
 def strip_trailing_silence_marker(response: Any) -> Any:
     """Drop a silence marker that closes a real reply on its own line.
 
@@ -194,6 +209,8 @@ def display_kind_for_event(event: Any) -> str | None:
     by the gateway poller, never inferred from inbound text), but it deliberately stays
     non-internal so authorization and the emergency stop still apply to it.
     """
+    if getattr(event, "_human_reply_expected", False):
+        return None
     from gateway.session_display import admission_display
     if kind := admission_display(event).get("kind"):
         # A canonical admission committed hidden (Desktop widget intent): never a user bubble.

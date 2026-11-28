@@ -24,11 +24,11 @@ from agent.turn_truncation import boosted_output_cap
 logger = logging.getLogger("agent.conversation_loop")
 
 
-def _anchors_current_turn(messages: Any, idx: Any, user_message: Any) -> bool:
-    """True when ``messages[idx]`` is this turn's user row (verbatim, or its user-originated view)."""
-    if not isinstance(idx, int) or not 0 <= idx < len(messages):
-        return False
-    msg = messages[idx]
+_REDIRECT_API_CONTENT_PREFIX = "[Context from the interrupted assistant response]\n"
+
+
+def _matches_user_message(msg: Any, user_message: Any) -> bool:
+    """True when ``msg`` is a user row matching ``user_message`` (verbatim, or user-originated view)."""
     if not (isinstance(msg, dict) and msg.get("role") == "user"):
         return False
     if msg.get("content") == user_message:
@@ -37,6 +37,25 @@ def _anchors_current_turn(messages: Any, idx: Any, user_message: Any) -> bool:
 
     view = user_originated_turn_view(msg)
     return view is not None and view.get("content") == user_message
+
+
+def _anchors_current_turn(messages: Any, idx: Any, user_message: Any) -> bool:
+    """True when ``messages[idx]`` is the newest row matching this turn's user message."""
+    if not isinstance(idx, int) or isinstance(idx, bool) or not 0 <= idx < len(messages):
+        return False
+    if not _matches_user_message(messages[idx], user_message):
+        return False
+    from agent.prompt_builder import STEER_DISPLAY_KIND
+
+    for later in messages[idx + 1:]:
+        if not isinstance(later, dict) or later.get("display_kind") == STEER_DISPLAY_KIND:
+            continue
+        api_content = later.get("api_content")
+        if isinstance(api_content, str) and api_content.startswith(_REDIRECT_API_CONTENT_PREFIX):
+            continue
+        if _matches_user_message(later, user_message):
+            return False
+    return True
 
 ITERATION_BUDGET_WARNING_TEMPLATE = (
     "[SYSTEM NOTICE — iteration budget checkpoint] You have used {used} of {maximum} "
@@ -172,14 +191,6 @@ def prepare_iteration(
     # 401 was a storm, and the pool benched the sole credential for all of them.
     agent._adopt_nous_key_before_expiry()
 
-    # Drain a /steer sent during the last API call so it lands THIS iteration. Delivered as a
-    # standalone user row after the newest tool result (never smeared onto the tool row: that
-    # row is already persisted append-only, so replay would diverge from the live request and
-    # break the prompt cache — same contract as apply_pending_steer_to_tool_results).
-    _pre_api_steer = agent._drain_pending_steer()
-    if _pre_api_steer:
-        _inject_steer_after_newest_tool_result(agent, messages, _pre_api_steer)
-
     # One-shot run-budget wrap-up notice at 80% of agent.run_budget_seconds, appended to the
     # newest tool result; off with no budget.
     if getattr(agent, "run_budget_seconds", None):
@@ -252,6 +263,16 @@ def prepare_iteration(
             current_turn_user_idx, _reanchored_idx, agent.session_id or "-",
         )
         current_turn_user_idx = _reanchored_idx
+
+    # Drain a /steer sent during the last API call so it lands THIS iteration only when a
+    # current-turn tool-result tail exists (never into a prior turn's history, which would
+    # break prompt caching and consume a steer on a no-tool turn).
+    if _find_pre_api_steer_target(messages, current_turn_user_idx=current_turn_user_idx) is not None:
+        _pre_api_steer = agent._drain_pending_steer()
+        if _pre_api_steer:
+            _inject_steer_after_newest_tool_result(
+                agent, messages, _pre_api_steer, current_turn_user_idx=current_turn_user_idx
+            )
     return IterationPrep(
         action="fallthrough", messages=messages, request_logger=request_logger,
         current_turn_user_idx=current_turn_user_idx,
@@ -281,18 +302,103 @@ def _previous_tool_round(messages: Any) -> list:
     return []
 
 
-def _inject_steer_after_newest_tool_result(agent: Any, messages: Any, steer_text: str) -> None:
-    """Append the steer marker as a standalone user row after the newest tool message; with no
-    tool message, put the text back so the post-tool-execution drain delivers it later."""
-    for _si in range(len(messages) - 1, -1, -1):
-        _sm = messages[_si]
-        if isinstance(_sm, dict) and _sm.get("role") == "tool":
-            from agent.prompt_builder import steer_user_row
-            messages.insert(_si + 1, steer_user_row(steer_text))
-            logger.debug("Pre-API-call steer drain: appended user row after tool msg at index %d", _si)
-            return
-    from agent.agent_runtime_helpers import _requeue_pending_steer
-    _requeue_pending_steer(agent, steer_text)
+def _is_active_redirect_tail(tail: Any) -> bool:
+    """True when ``tail`` is the ``[assistant_checkpoint, user_redirect]`` pair appended by
+    ``_apply_active_turn_redirect``."""
+    if not isinstance(tail, (list, tuple)) or len(tail) != 2:
+        return False
+    asst_msg, user_msg = tail
+    if not (isinstance(asst_msg, dict) and asst_msg.get("role") == "assistant" and not asst_msg.get("tool_calls")):
+        return False
+    if not (isinstance(user_msg, dict) and user_msg.get("role") == "user"):
+        return False
+    api_content = user_msg.get("api_content")
+    return isinstance(api_content, str) and api_content.startswith(_REDIRECT_API_CONTENT_PREFIX)
+
+
+def _find_pre_api_steer_target(
+    messages: Any, *, current_turn_user_idx: Any = None,
+) -> tuple[str, int] | None:
+    """Return ``(mode, index)`` for injecting a pre-API steer into the current turn, or ``None``.
+
+    Only tool results at or after ``current_turn_user_idx + 1`` are eligible so a steer arriving
+    on a no-tool turn never mutates a prior turn's history or breaks prompt caching.
+    """
+    if not isinstance(messages, list) or not messages:
+        return None
+    min_tool_idx = (
+        current_turn_user_idx + 1
+        if isinstance(current_turn_user_idx, int)
+        and not isinstance(current_turn_user_idx, bool)
+        and current_turn_user_idx >= 0
+        else 0
+    )
+    last_idx = len(messages) - 1
+    last = messages[last_idx]
+    if last_idx >= min_tool_idx and isinstance(last, dict) and last.get("role") == "tool":
+        return ("append", last_idx)
+
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.prompt_builder import STEER_DISPLAY_KIND, STEER_MARKER_CLOSE
+
+    if len(messages) >= 2:
+        tool_idx = len(messages) - 2
+        prev = messages[tool_idx]
+        if (
+            tool_idx >= min_tool_idx
+            and isinstance(prev, dict)
+            and prev.get("role") == "tool"
+            and isinstance(last, dict)
+            and last.get("role") == "user"
+            and not last.get(_DB_PERSISTED_MARKER)
+            and last.get("display_kind") == STEER_DISPLAY_KIND
+            and isinstance(last.get("content"), str)
+            and last["content"].endswith("\n" + STEER_MARKER_CLOSE)
+        ):
+            return ("merge_tail_steer", last_idx)
+
+    if len(messages) >= 3:
+        tool_idx = len(messages) - 3
+        tool_msg = messages[tool_idx]
+        if (
+            tool_idx >= min_tool_idx
+            and isinstance(tool_msg, dict)
+            and tool_msg.get("role") == "tool"
+            and _is_active_redirect_tail(messages[-2:])
+        ):
+            return ("insert_before_redirect", len(messages) - 2)
+
+    return None
+
+
+def _inject_steer_after_newest_tool_result(
+    agent: Any, messages: Any, steer_text: str, *, current_turn_user_idx: Any = None,
+) -> bool:
+    """Deliver ``steer_text`` after the current turn's newest tool result (append, merge into an
+    unpersisted tail steer row, or insert before an active-turn redirect); with no eligible tool
+    tail, requeue so the post-tool drain or next turn delivers it."""
+    target = _find_pre_api_steer_target(messages, current_turn_user_idx=current_turn_user_idx)
+    if target is None:
+        from agent.agent_runtime_helpers import _requeue_pending_steer
+        _requeue_pending_steer(agent, steer_text)
+        return False
+    mode, idx = target
+    from agent.prompt_builder import STEER_MARKER_CLOSE, steer_user_row
+
+    if mode == "append":
+        messages.insert(idx + 1, steer_user_row(steer_text))
+        logger.debug("Pre-API-call steer drain: appended user row after tool msg at index %d", idx)
+    elif mode == "merge_tail_steer":
+        closing = "\n" + STEER_MARKER_CLOSE
+        tail_msg = messages[idx]
+        content = tail_msg["content"]
+        tail_msg["content"] = content[:-len(closing)] + f"\n{steer_text}{closing}"
+        logger.debug("Pre-API-call steer drain: merged steer text into tail steer row at index %d", idx)
+    elif mode == "insert_before_redirect":
+        messages.insert(idx, steer_user_row(steer_text))
+        logger.debug("Pre-API-call steer drain: inserted user row before redirect at index %d", idx)
+    agent._turn_steer_delivered = True
+    return True
 
 
 @dataclass

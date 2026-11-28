@@ -60,6 +60,8 @@ def diagnostic_turn_muted(display_metadata, platform, user_config=None) -> bool:
 
 def diagnostic_wake_muted(event, user_config=None) -> bool:
     """Only trusted diagnostic-only wakes can mute a turn, never human content."""
+    if getattr(event, "_human_reply_expected", False):
+        return False
     snapshot = getattr(event, "_notification_reply_muted", None)
     if isinstance(snapshot, bool):
         return snapshot

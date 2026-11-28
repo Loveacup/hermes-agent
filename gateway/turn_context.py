@@ -67,8 +67,13 @@ class TurnContext:
     # "internal_notification" for async-delegation/background notifications (#82888).
     persist_user_display_kind: Optional[str] = None
     persist_user_display_metadata: Optional[dict] = None
+    human_reply_expected: bool = False  # a human steer/redirect joined this running turn
     user_config: Any = None
     mute_notification_reply: bool = False
+    _initial_reply_expected: Optional[bool] = field(default=None, init=False, repr=False)
+    _initial_human_reply_expected: bool = field(default=False, init=False, repr=False)
+    _initial_mute_notification_reply: bool = field(default=False, init=False, repr=False)
+    _deferred_steer_reply_expected: bool = False
     voice_turn: bool = False  # a voice-note turn: runs on auxiliary.voice_chat
     enabled_toolsets: Any = None
     disabled_toolsets: Any = None
@@ -111,6 +116,11 @@ class TurnContext:
     native_tool_start_callback: Optional[Callable] = None
     native_tool_complete_callback: Optional[Callable] = None
 
+    def __post_init__(self) -> None:
+        self._initial_reply_expected = self.reply_expected
+        self._initial_human_reply_expected = self.human_reply_expected
+        self._initial_mute_notification_reply = self.mute_notification_reply
+
     @property
     def _status_adapter(self) -> Any:
         """The adapter that answers the turn NOW. A reconnect replaces the platform's adapter while a
@@ -128,3 +138,49 @@ class TurnContext:
     def bind_status_adapter(self, resolve: Callable[[], Any]) -> None:
         """Pin the adapter that answers the turn now, and keep *resolve* to re-ask at every send."""
         self._status_adapter_pinned, self._status_adapter_resolver = resolve(), resolve
+
+    def maybe_defer_folded_steer(self, result: Any, turn_state: Any = None) -> bool:
+        """Restore opener silence/mute state when a folded human steer was not delivered in this
+        turn and is deferred to a follow-up turn. Returns True when deferred."""
+        if not (
+            isinstance(result, dict)
+            and (result.get("pending_steer") or "").strip()
+            and result.get("steer_delivered_in_turn") is False
+            and self.human_reply_expected
+            and not self._initial_human_reply_expected
+        ):
+            return False
+        self.reply_expected = self._initial_reply_expected
+        self.human_reply_expected = self._initial_human_reply_expected
+        self.mute_notification_reply = self._initial_mute_notification_reply
+        self._deferred_steer_reply_expected = True
+        event = getattr(turn_state, "event", None) if turn_state is not None else None
+        if event is not None and not getattr(self, "_interrupt_depth", 0):
+            event._human_reply_expected = False
+            event.reply_expected = self._initial_reply_expected
+        return True
+
+
+def apply_deferred_steer_and_reply_flags(
+    turn_ctx: Any, turn_state: Any, response: Any, result: Any,
+) -> None:
+    """Reconcile deferred folded-steer metadata and stamp ``_human_reply_expected`` /
+    ``_notification_reply_muted`` onto ``response`` and ``result``."""
+    defer = getattr(turn_ctx, "maybe_defer_folded_steer", None)
+    if callable(defer):
+        defer(result, turn_state)
+    muted = getattr(turn_ctx, "mute_notification_reply", False)
+    human_expected = getattr(turn_ctx, "human_reply_expected", False)
+    if isinstance(response, dict):
+        response["_notification_reply_muted"] = muted
+        response["_human_reply_expected"] = human_expected
+    if isinstance(result, dict):
+        result["_human_reply_expected"] = human_expected
+        result["_notification_reply_muted"] = muted
+
+
+def followup_reply_expected(turn_ctx: Any, pending_event: Any) -> Optional[bool]:
+    """``reply_expected`` for a queued or deferred-steer follow-up turn."""
+    if pending_event is not None:
+        return pending_event.reply_expected
+    return True if getattr(turn_ctx, "_deferred_steer_reply_expected", False) is True else None

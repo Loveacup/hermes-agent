@@ -826,8 +826,22 @@ class GatewayBusySessionMixin:
             running.absorb_turn_input(event)
         if turn.event is not None and turn.event is not event:
             turn.event.absorb_reply_expected(event)
+            from gateway.response_filters import display_kind_for_event, is_machinery_display_kind
+            human_reply = (event.reply_expected is not False and not getattr(event.source, "is_bot", False)
+                           and not is_machinery_display_kind(display_kind_for_event(event)))
+            if human_reply:
+                if turn.ctx is None or not getattr(turn.ctx, "_interrupt_depth", 0):
+                    turn.event._human_reply_expected = True
+                    turn.event.reply_expected = True
+                if running_agent is not None:
+                    running_agent._silence_marker_needs_reply = True
             if turn.ctx is not None:
-                turn.ctx.reply_expected = turn.event.reply_expected
+                if turn.ctx.reply_expected is not True and event.reply_expected is not False:
+                    turn.ctx.reply_expected = event.reply_expected
+                if human_reply:
+                    turn.ctx.human_reply_expected = True
+                    turn.ctx.reply_expected = True
+                    turn.ctx.mute_notification_reply = False
         return turn
 
     async def _interrupt_running_agent_for_busy_event(self, event: MessageEvent, adapter, running_agent) -> None:

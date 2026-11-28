@@ -373,6 +373,7 @@ def _apply_active_turn_redirect(agent: Any, messages: list[dict[str, Any]], text
     # learned a block was open and leaked delta2 as content).
     agent._current_streamed_assistant_text = ""
     agent._stream_needs_break = True
+    agent._turn_steer_delivered = True
 
 
 def _credential_refresh_profile(agent: Any) -> Any:
@@ -1811,6 +1812,7 @@ def run_conversation(
 
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
     agent._turn_user_intervened = False
+    agent._turn_steer_delivered = False
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
     with native_turn_images(user_message):
@@ -1845,6 +1847,7 @@ def run_conversation(
     result = export_current_turn_boundary(agent, result, user_message)
     if isinstance(result, dict):
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
+        result["steer_delivered_in_turn"] = bool(getattr(agent, "_turn_steer_delivered", False))
     _close_durable_failed_turn(agent, result)
     return result
 

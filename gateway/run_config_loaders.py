@@ -217,6 +217,8 @@ class GatewayConfigLoadersMixin:
         answer a direct question gets, and suppression predates this rule (legacy default).
         """
         from gateway.response_filters import silence_allowed
+        if agent_result.get("_human_reply_expected"):
+            display_kind, reply_expected = None, True
         if silence_allowed(display_kind, reply_expected):
             return True
         allow = self._room_allow_silence(source)
